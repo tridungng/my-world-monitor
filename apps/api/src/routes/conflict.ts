@@ -1,3 +1,31 @@
+/**
+ * Conflict events and hotspot API routes.
+ *
+ * Provides real-time conflict data from multiple sources with an intelligent fallback chain:
+ * 1. **ACLED** (armed conflict location and event data) - Primary source when API key is configured
+ * 2. **GDELT** (global event, location and tone) - Secondary fallback source
+ * 3. **Demo data** - Curated realistic conflict zones for development/UI testing
+ *
+ * @module routes/conflict
+ *
+ * @description
+ * Routes include:
+ * - `/api/conflict/events` - Recent conflict events (30-day window)
+ * - `/api/conflict/hotspots` - Pre-aggregated conflict zones with metadata
+ * - `/api/conflict/meta` - Source metadata and configuration status
+ *
+ * Events are cached per source with different TTLs to balance freshness vs API quota.
+ * Hotspots are derived from events via clustering and fatality aggregation.
+ *
+ * @example
+ * // Fetch recent conflict events
+ * const events = await fetch('/api/conflict/events').then(r => r.json());
+ *
+ * @example
+ * // Get pre-aggregated conflict hotspots
+ * const hotspots = await fetch('/api/conflict/hotspots').then(r => r.json());
+ */
+
 import type {FastifyInstance} from "fastify";
 import type {ConflictEvent, ConflictHotspot, ConflictType} from "@worldmonitor/types";
 import {getOrFetch} from "../lib/cache.js";
@@ -7,6 +35,15 @@ const TTL_HOTSPOTS = 60 * 60_000;  // 1 hour
 
 // ─── Demo data — realistic active conflict zones (when no API key) ─────────────
 
+/**
+ * Pre-curated demo conflict hotspots for development and UI testing.
+ *
+ * Contains realistic, up-to-date conflict zones with accurate severity levels,
+ * fatality counts, and actor information. Used when no ACLED API key is configured
+ * or as a high-quality fallback.
+ *
+ * @type {ConflictHotspot[]}
+ */
 const DEMO_HOTSPOTS: ConflictHotspot[] = [
     {
         id: "ukraine", name: "Ukraine War", country: "Ukraine",
@@ -130,7 +167,18 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
     },
 ];
 
-// Generate plausible demo events from hotspots
+/**
+ * Generates plausible conflict events from hotspot data for development.
+ *
+ * Creates synthetic but realistic events with:
+ * - Event types matching real ACLED categories (Battle, Explosion, Violence against civilians, etc.)
+ * - Jittered locations around hotspot centers (~3km variance)
+ * - Timestamps distributed across the past 72 hours
+ * - Fatality counts proportional to hotspot severity
+ * - Authentic actor pairings from hotspot metadata
+ *
+ * @returns {ConflictEvent[]} Array of generated conflict events
+ */
 function buildDemoEvents(): ConflictEvent[] {
     const types: ConflictEvent["type"][] = [
         "Battle", "Explosion/Remote violence", "Violence against civilians",
@@ -164,8 +212,28 @@ function buildDemoEvents(): ConflictEvent[] {
     return events;
 }
 
+
 // ─── ACLED fetcher ────────────────────────────────────────────────────────────
 
+/**
+ * Fetches conflict events from the ACLED API.
+ *
+ * Retrieves armed conflict and event data for the past 30 days, filtered to
+ * essential fields only to reduce payload size. Includes all event types:
+ * battles, explosions, violence against civilians, and strategic developments.
+ *
+ * Requires ACLED_API_KEY and ACLED_EMAIL environment variables.
+ *
+ * @async
+ * @param {string} apiKey - ACLED API key (from ACLED_API_KEY env)
+ * @param {string} email - ACLED email registration (from ACLED_EMAIL env)
+ * @returns {Promise<ConflictEvent[]>} Array of conflict events from the past 30 days
+ * @throws {Error} If API returns non-2xx status or response times out (10s)
+ *
+ * @example
+ * const events = await fetchACLED(apiKey, email);
+ * // Returns ~500 events from the last 30 days
+ */
 async function fetchACLED(apiKey: string, email: string): Promise<ConflictEvent[]> {
     const url = new URL("https://api.acleddata.com/acled/read");
     url.searchParams.set("key", apiKey);
@@ -197,6 +265,22 @@ async function fetchACLED(apiKey: string, email: string): Promise<ConflictEvent[
     }));
 }
 
+/**
+ * Raw ACLED API response row structure.
+ * @interface ACLEDRow
+ * @property {string} data_id - Unique event identifier
+ * @property {string} event_date - ISO format date of event
+ * @property {string} event_type - ACLED event category (Battle, Explosion, etc.)
+ * @property {string} actor1 - Primary actor/group involved
+ * @property {string} [actor2] - Secondary actor/group involved
+ * @property {string} country - ISO country name
+ * @property {string} region - Administrative region/state
+ * @property {string} location - Specific location name
+ * @property {string} latitude - Latitude as string (for CSV compat)
+ * @property {string} longitude - Longitude as string (for CSV compat)
+ * @property {string} fatalities - Fatality count as string
+ * @property {string} [notes] - Event description/context
+ */
 interface ACLEDRow {
     data_id: string;
     event_date: string;
@@ -212,6 +296,14 @@ interface ACLEDRow {
     notes?: string;
 }
 
+/**
+ * Formats a date as ISO string (YYYY-MM-DD) offset by N days in the past.
+ *
+ * @param {number} days - Number of days to subtract from today
+ * @returns {string} ISO date string (YYYY-MM-DD)
+ * @example
+ * formatDateMinus(7)  // Returns date 7 days ago in YYYY-MM-DD format
+ */
 function formatDateMinus(days: number) {
     const d = new Date();
     d.setDate(d.getDate() - days);
@@ -221,6 +313,23 @@ function formatDateMinus(days: number) {
 // ─── GDELT fetcher (fallback when no ACLED key) ───────────────────────────────
 // Uses GDELT DOC 2.0 article-based event extraction
 
+/**
+ * Fetches conflict events from GDELT (Global Event, Location, and Tone) database.
+ *
+ * A free alternative to ACLED using article-based event extraction. Returns events
+ * matching conflict-related keywords from the last 30 days. Less detailed than ACLED
+ * but requires no authentication.
+ *
+ * @async
+ * @returns {Promise<ConflictEvent[]>} Array of conflict events from GDELT
+ * @throws {Error} If API returns non-2xx status or response times out (12s)
+ *
+ * @note Fatality counts are not provided by GDELT, so returned events have fatalities=0
+ *
+ * @example
+ * const events = await fetchGDELT();
+ * // Returns ~250 events from the last 30 days
+ */
 async function fetchGDELT(): Promise<ConflictEvent[]> {
     // GDELT Events 2.0 — query for CAMEO codes 18-20 (assault, killing, use of force)
     // Returns a TSV we parse into structured events
@@ -258,6 +367,13 @@ async function fetchGDELT(): Promise<ConflictEvent[]> {
         }));
 }
 
+/**
+ * Represents a feature from GDELT API response.
+ * @interface GDELTFeature
+ * @property {Object} geometry - GeoJSON geometry object with coordinates
+ * @property {[number, number]} geometry.coordinates - [longitude, latitude] tuple
+ * @property {Record<string, string | number>} [properties] - Feature attributes (actor names, location, etc.)
+ */
 interface GDELTFeature {
     geometry: { coordinates: [number, number] };
     properties?: Record<string, string | number>;
@@ -265,6 +381,28 @@ interface GDELTFeature {
 
 // ─── Hotspot aggregator ───────────────────────────────────────────────────────
 
+/**
+ * Aggregates individual conflict events into pre-aggregated hotspots.
+ *
+ * Groups events by country/region, calculates severity based on fatality counts,
+ * and creates summary hotspots with metadata including:
+ * - Centroid coordinates (lat/lon average)
+ * - Severity level (critical → high → medium → low)
+ * - Involved actors (up to 4 primary actors)
+ * - Trend (stable, escalating, deescalating)
+ * - Recent event timestamp
+ *
+ * Only groups with 3+ events are returned to filter noise. Results are sorted
+ * by fatality count (descending) and limited to top 20 hotspots.
+ *
+ * @param {ConflictEvent[]} events - Raw conflict events
+ * @returns {ConflictHotspot[]} Aggregated hotspots, sorted by severity/fatalities
+ *
+ * @example
+ * const events = await fetchACLED(key, email);
+ * const hotspots = aggregateHotspots(events);
+ * // Returns ~10-15 major conflict zones
+ */
 function aggregateHotspots(events: ConflictEvent[]): ConflictHotspot[] {
     // Group events within ~200km by country/region and build hotspot summary
     const groups: Record<string, ConflictEvent[]> = {};
@@ -303,6 +441,26 @@ function aggregateHotspots(events: ConflictEvent[]): ConflictHotspot[] {
 
 // ─── Route registration ───────────────────────────────────────────────────────
 
+/**
+ * Registers conflict data API routes with Fastify.
+ *
+ * Sets up three endpoints:
+ * - `GET /api/conflict/events` - Raw conflict events (with intelligent source fallback)
+ * - `GET /api/conflict/hotspots` - Pre-aggregated conflict zones
+ * - `GET /api/conflict/meta` - Source information and availability status
+ *
+ * Source selection follows an automatic fallback chain:
+ * 1. ACLED (if ACLED_API_KEY and ACLED_EMAIL configured) - Most detailed
+ * 2. GDELT (free, no auth required) - Moderate detail
+ * 3. Demo data (curated, always available) - UI testing / offline development
+ *
+ * @async
+ * @param {FastifyInstance} app - Fastify application instance
+ *
+ * @example
+ * await conflictRoutes(app);
+ * // Now app has conflict/events, conflict/hotspots, conflict/meta routes
+ */
 export async function conflictRoutes(app: FastifyInstance) {
     const acledKey = process.env.ACLED_API_KEY;
     const acledEmail = process.env.ACLED_EMAIL;
