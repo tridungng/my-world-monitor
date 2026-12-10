@@ -105,7 +105,9 @@ function HotspotMarker({hotspot, projection, scale, tick, isSelected, svgRef}: H
             x: e.clientX - rect.left,
             y: e.clientY - rect.top,
             content: hotspot.name,
-            sub: `${hotspot.severity.toUpperCase()} · ${hotspot.fatalities30d.toLocaleString()} fatalities · ${trendIcon} ${hotspot.trend}`,
+            sub: `${hotspot.severity.toUpperCase()} · ${hotspot.source === "gdelt"
+                ? `${hotspot.activeConflicts.toLocaleString()} reported events`
+                : `${hotspot.fatalities30d.toLocaleString()} fatalities`} · ${trendIcon} ${hotspot.trend}`,
             type: "hotspot",
             color,
         });
@@ -120,7 +122,7 @@ function HotspotMarker({hotspot, projection, scale, tick, isSelected, svgRef}: H
             conflicts: hotspot.activeConflicts,
             fatalities: hotspot.fatalities30d,
             actors: hotspot.actors.join(", "),
-            source: hotspot.isDemo ? "demo data" : "acled",
+            source: hotspot.source ?? (hotspot.isDemo ? "demo" : "acled"),
             lat: hotspot.lat,
             lon: hotspot.lon,
         });

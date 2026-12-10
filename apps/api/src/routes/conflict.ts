@@ -1,37 +1,25 @@
 /**
  * Conflict events and hotspot API routes.
  *
- * Provides real-time conflict data from multiple sources with an intelligent fallback chain:
- * 1. **ACLED** (armed conflict location and event data) - Primary source when API key is configured
- * 2. **GDELT** (global event, location and tone) - Secondary fallback source
- * 3. **Demo data** - Curated realistic conflict zones for development/UI testing
+ * Data comes from a single fallback chain; events and hotspots always share the same source:
+ * 1. **ACLED** — when ACLED_EMAIL + ACLED_PASSWORD are set (OAuth, https://acleddata.com/api)
+ * 2. **GDELT** — free, no auth: the latest GDELT 2.0 event export files (CAMEO 18–20)
+ * 3. **Demo data** — curated conflict zones for development/UI testing
  *
- * @module routes/conflict
- *
- * @description
- * Routes include:
- * - `/api/conflict/events` - Recent conflict events (30-day window)
- * - `/api/conflict/hotspots` - Pre-aggregated conflict zones with metadata
- * - `/api/conflict/meta` - Source metadata and configuration status
- *
- * Events are cached per source with different TTLs to balance freshness vs API quota.
- * Hotspots are derived from events via clustering and fatality aggregation.
- *
- * @example
- * // Fetch recent conflict events
- * const events = await fetch('/api/conflict/events').then(r => r.json());
- *
- * @example
- * // Get pre-aggregated conflict hotspots
- * const hotspots = await fetch('/api/conflict/hotspots').then(r => r.json());
+ * Routes:
+ * - `/api/conflict/events`   — recent conflict events (newest first)
+ * - `/api/conflict/hotspots` — events aggregated into named zones
+ * - `/api/conflict/meta`     — which source is currently serving data
  */
 
-import type {FastifyInstance} from "fastify";
-import type {ConflictEvent, ConflictHotspot, ConflictType} from "@worldmonitor/types";
-import {getOrFetch} from "../lib/cache.js";
+import type {FastifyBaseLogger, FastifyInstance} from "fastify";
+import type {ConflictEvent, ConflictHotspot, ConflictMeta, ConflictSource} from "@worldmonitor/types";
+import {createTokenProvider, fetchWithToken, type TokenProvider} from "../lib/oauth.js";
+import {extractFirstZipEntry} from "../lib/unzip.js";
 
-const TTL_CONFLICT = 30 * 60_000;  // 30 min
-const TTL_HOTSPOTS = 60 * 60_000;  // 1 hour
+const TTL_PRIMARY = 30 * 60_000;  // successful load from the preferred source
+const TTL_FALLBACK = 5 * 60_000;  // retry the preferred source sooner after a fallback
+const MAX_EVENTS_RESPONSE = 1000;
 
 // ─── Demo data — realistic active conflict zones (when no API key) ─────────────
 
@@ -51,7 +39,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 340, fatalities30d: 2400,
         trend: "escalating",
         actors: ["Ukrainian Armed Forces", "Russian Armed Forces", "Wagner Group"],
-        lastEvent: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "gaza", name: "Gaza Conflict", country: "Palestine",
@@ -59,7 +47,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 180, fatalities30d: 3100,
         trend: "stable",
         actors: ["IDF", "Hamas", "Islamic Jihad"],
-        lastEvent: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "sudan", name: "Sudan Civil War", country: "Sudan",
@@ -67,7 +55,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 210, fatalities30d: 1800,
         trend: "escalating",
         actors: ["SAF", "RSF (Rapid Support Forces)"],
-        lastEvent: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "myanmar", name: "Myanmar Civil War", country: "Myanmar",
@@ -75,7 +63,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 90, fatalities30d: 650,
         trend: "escalating",
         actors: ["Tatmadaw (SAC)", "PDF", "KNLA", "TNLA"],
-        lastEvent: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "sahel", name: "Sahel Insurgency", country: "Mali/Burkina Faso",
@@ -83,7 +71,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 60, fatalities30d: 420,
         trend: "escalating",
         actors: ["JNIM", "ISWAP", "GSIM", "Wagner/Africa Corps"],
-        lastEvent: new Date(Date.now() - 18 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 18 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "somalia", name: "Somalia / Al-Shabaab", country: "Somalia",
@@ -91,7 +79,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 45, fatalities30d: 280,
         trend: "stable",
         actors: ["Al-Shabaab", "SNA", "ATMIS"],
-        lastEvent: new Date(Date.now() - 10 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 10 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "drc", name: "DRC / M23 Conflict", country: "DR Congo",
@@ -99,7 +87,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 75, fatalities30d: 490,
         trend: "escalating",
         actors: ["M23", "FARDC", "RDF (Rwanda)"],
-        lastEvent: new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "haiti", name: "Haiti Gang Violence", country: "Haiti",
@@ -107,7 +95,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 30, fatalities30d: 310,
         trend: "stable",
         actors: ["G9 Alliance", "GPEP", "National Police of Haiti"],
-        lastEvent: new Date(Date.now() - 14 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 14 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "west_bank", name: "West Bank Tensions", country: "Palestine",
@@ -115,7 +103,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 25, fatalities30d: 120,
         trend: "escalating",
         actors: ["IDF", "Palestinian factions"],
-        lastEvent: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "ethiopia", name: "Amhara / Oromia Violence", country: "Ethiopia",
@@ -123,7 +111,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 35, fatalities30d: 200,
         trend: "stable",
         actors: ["ENDF", "Amhara Fano", "OLF-OLA"],
-        lastEvent: new Date(Date.now() - 20 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 20 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "kashmir", name: "Kashmir Insurgency", country: "India/Pakistan",
@@ -131,7 +119,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 15, fatalities30d: 45,
         trend: "stable",
         actors: ["LeT", "JeM", "Indian Army"],
-        lastEvent: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "nagorno", name: "South Caucasus Tension", country: "Armenia/Azerbaijan",
@@ -139,7 +127,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 5, fatalities30d: 8,
         trend: "deescalating",
         actors: ["Armenian Armed Forces", "Azerbaijani Armed Forces"],
-        lastEvent: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "south_china_sea", name: "South China Sea Tensions", country: "Multi-state",
@@ -147,7 +135,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 10, fatalities30d: 0,
         trend: "escalating",
         actors: ["PLAN", "Philippine Navy", "Vietnamese Coast Guard"],
-        lastEvent: new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "iraq_syria", name: "Syria / Iraq Instability", country: "Syria",
@@ -155,7 +143,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 25, fatalities30d: 90,
         trend: "stable",
         actors: ["ISIS remnants", "SDF", "SAA", "US forces"],
-        lastEvent: new Date(Date.now() - 16 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 16 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
     {
         id: "mozambique", name: "Mozambique Insurgency", country: "Mozambique",
@@ -163,7 +151,7 @@ const DEMO_HOTSPOTS: ConflictHotspot[] = [
         activeConflicts: 20, fatalities30d: 75,
         trend: "deescalating",
         actors: ["ISIS-Mozambique (Ansar al-Sunna)", "FADM", "SADC forces"],
-        lastEvent: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString(), isDemo: true,
+        lastEvent: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString(), isDemo: true, source: "demo",
     },
 ];
 
@@ -212,83 +200,20 @@ function buildDemoEvents(): ConflictEvent[] {
     return events;
 }
 
+// ─── ACLED ────────────────────────────────────────────────────────────────────
 
-// ─── ACLED fetcher ────────────────────────────────────────────────────────────
+const ACLED_TOKEN_URL = "https://acleddata.com/oauth/token";
+const ACLED_READ_URL = "https://acleddata.com/api/acled/read";
+const ACLED_DAYS = 30;
 
-/**
- * Fetches conflict events from the ACLED API.
- *
- * Retrieves armed conflict and event data for the past 30 days, filtered to
- * essential fields only to reduce payload size. Includes all event types:
- * battles, explosions, violence against civilians, and strategic developments.
- *
- * Requires ACLED_API_KEY and ACLED_EMAIL environment variables.
- *
- * @async
- * @param {string} apiKey - ACLED API key (from ACLED_API_KEY env)
- * @param {string} email - ACLED email registration (from ACLED_EMAIL env)
- * @returns {Promise<ConflictEvent[]>} Array of conflict events from the past 30 days
- * @throws {Error} If API returns non-2xx status or response times out (10s)
- *
- * @example
- * const events = await fetchACLED(apiKey, email);
- * // Returns ~500 events from the last 30 days
- */
-async function fetchACLED(apiKey: string, email: string): Promise<ConflictEvent[]> {
-    const url = new URL("https://api.acleddata.com/acled/read");
-    url.searchParams.set("key", apiKey);
-    url.searchParams.set("email", email);
-    url.searchParams.set("limit", "500");
-    url.searchParams.set("fields", "data_id|event_date|event_type|actor1|actor2|country|region|location|latitude|longitude|fatalities|notes");
-    url.searchParams.set("event_date", formatDateMinus(30));
-    url.searchParams.set("event_date_where", "BETWEEN");
-    url.searchParams.set("event_date2", new Date().toISOString().slice(0, 10));
-
-    const res = await fetch(url.toString(), {signal: AbortSignal.timeout(10_000)});
-    if (!res.ok) throw new Error(`ACLED ${res.status}`);
-    const json = await res.json() as { data: ACLEDRow[] };
-
-    return json.data.map((r) => ({
-        id: String(r.data_id),
-        type: r.event_type,
-        actor1: r.actor1,
-        actor2: r.actor2 ?? "",
-        country: r.country,
-        region: r.region,
-        location: r.location,
-        date: r.event_date,
-        lat: parseFloat(r.latitude),
-        lon: parseFloat(r.longitude),
-        fatalities: Number(r.fatalities),
-        notes: r.notes?.slice(0, 200) ?? "",
-        source: "acled" as const,
-    }));
-}
-
-/**
- * Raw ACLED API response row structure.
- * @interface ACLEDRow
- * @property {string} data_id - Unique event identifier
- * @property {string} event_date - ISO format date of event
- * @property {string} event_type - ACLED event category (Battle, Explosion, etc.)
- * @property {string} actor1 - Primary actor/group involved
- * @property {string} [actor2] - Secondary actor/group involved
- * @property {string} country - ISO country name
- * @property {string} region - Administrative region/state
- * @property {string} location - Specific location name
- * @property {string} latitude - Latitude as string (for CSV compat)
- * @property {string} longitude - Longitude as string (for CSV compat)
- * @property {string} fatalities - Fatality count as string
- * @property {string} [notes] - Event description/context
- */
 interface ACLEDRow {
-    data_id: string;
+    event_id_cnty: string;
     event_date: string;
     event_type: string;
     actor1: string;
     actor2?: string;
     country: string;
-    region: string;
+    admin1?: string;
     location: string;
     latitude: string;
     longitude: string;
@@ -296,216 +221,285 @@ interface ACLEDRow {
     notes?: string;
 }
 
-/**
- * Formats a date as ISO string (YYYY-MM-DD) offset by N days in the past.
- *
- * @param {number} days - Number of days to subtract from today
- * @returns {string} ISO date string (YYYY-MM-DD)
- * @example
- * formatDateMinus(7)  // Returns date 7 days ago in YYYY-MM-DD format
- */
+function createACLEDAuth(email: string, password: string): TokenProvider {
+    return createTokenProvider("ACLED", ACLED_TOKEN_URL, {
+        username: email,
+        password,
+        grant_type: "password",
+        client_id: "acled",
+        scope: "authenticated",
+    }, 86_400);
+}
+
+/** Fetches the last 30 days of ACLED events (OAuth bearer token). */
+async function fetchACLED(auth: TokenProvider): Promise<ConflictEvent[]> {
+    const url = new URL(ACLED_READ_URL);
+    url.searchParams.set("_format", "json");
+    url.searchParams.set("limit", "5000");
+    url.searchParams.set("fields", "event_id_cnty|event_date|event_type|actor1|actor2|country|admin1|location|latitude|longitude|fatalities|notes");
+    url.searchParams.set("event_date", `${formatDateMinus(ACLED_DAYS)}|${formatDateMinus(0)}`);
+    url.searchParams.set("event_date_where", "BETWEEN");
+
+    const res = await fetchWithToken(auth, url.toString(), {signal: AbortSignal.timeout(20_000)});
+    if (!res.ok) throw new Error(`ACLED ${res.status} ${res.statusText}`);
+    const json = await res.json() as { success?: boolean; error?: unknown; data?: ACLEDRow[] };
+    if (json.success === false || !Array.isArray(json.data)) {
+        throw new Error(`ACLED error: ${JSON.stringify(json.error ?? json).slice(0, 200)}`);
+    }
+
+    return json.data.map((r) => ({
+        id: r.event_id_cnty,
+        type: r.event_type,
+        actor1: r.actor1,
+        actor2: r.actor2 ?? "",
+        country: r.country,
+        region: r.admin1 ?? "",
+        location: r.location,
+        date: r.event_date,
+        lat: parseFloat(r.latitude),
+        lon: parseFloat(r.longitude),
+        fatalities: Number(r.fatalities) || 0,
+        notes: r.notes?.slice(0, 200) ?? "",
+        source: "acled" as const,
+    }));
+}
+
+/** YYYY-MM-DD for N days ago (UTC). */
 function formatDateMinus(days: number) {
     const d = new Date();
-    d.setDate(d.getDate() - days);
+    d.setUTCDate(d.getUTCDate() - days);
     return d.toISOString().slice(0, 10);
 }
 
-// ─── GDELT fetcher (fallback when no ACLED key) ───────────────────────────────
-// Uses GDELT DOC 2.0 article-based event extraction
+// ─── GDELT 2.0 event export ───────────────────────────────────────────────────
+// https://www.gdeltproject.org/data.html#rawdatafiles — a new tab-separated,
+// zipped export is published every 15 minutes; lastupdate.txt points to the newest.
 
-/**
- * Fetches conflict events from GDELT (Global Event, Location, and Tone) database.
- *
- * A free alternative to ACLED using article-based event extraction. Returns events
- * matching conflict-related keywords from the last 30 days. Less detailed than ACLED
- * but requires no authentication.
- *
- * @async
- * @returns {Promise<ConflictEvent[]>} Array of conflict events from GDELT
- * @throws {Error} If API returns non-2xx status or response times out (12s)
- *
- * @note Fatality counts are not provided by GDELT, so returned events have fatalities=0
- *
- * @example
- * const events = await fetchGDELT();
- * // Returns ~250 events from the last 30 days
- */
+const GDELT_BASE = "https://data.gdeltproject.org/gdeltv2/";
+const GDELT_FILES = 8;           // 8 × 15 min ≈ the last 2 hours
+const GDELT_MAX_AGE_DAYS = 30;   // drop articles that reference old events
+
+// Column indexes in the GDELT 2.0 event table (61 columns)
+const G = {
+    id: 0, sqlDate: 1, actor1: 6, actor2: 16, eventCode: 26, rootCode: 28, quadClass: 29,
+    geoType: 51, geoName: 52, lat: 56, lon: 57, dateAdded: 59, url: 60,
+} as const;
+
+/** Maps CAMEO codes 18 (assault), 19 (fight), 20 (mass violence) onto ACLED-style types. */
+function cameoType(eventCode: string): string {
+    if (eventCode.startsWith("183") || eventCode === "195") return "Explosion/Remote violence";
+    if (eventCode.startsWith("19")) return "Battle";
+    return "Violence against civilians";
+}
+
+function titleCase(s: string): string {
+    return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** "20261210164500" → Date (UTC) */
+function parseGdeltTimestamp(ts: string): Date {
+    return new Date(Date.UTC(+ts.slice(0, 4), +ts.slice(4, 6) - 1, +ts.slice(6, 8),
+        +ts.slice(8, 10), +ts.slice(10, 12), +ts.slice(12, 14)));
+}
+
+function formatGdeltTimestamp(d: Date): string {
+    return d.toISOString().replace(/\D/g, "").slice(0, 14);
+}
+
+export function parseGdeltExport(tsv: string, now = Date.now()): ConflictEvent[] {
+    const minSqlDate = formatGdeltTimestamp(new Date(now - GDELT_MAX_AGE_DAYS * 86_400_000)).slice(0, 8);
+    const events: ConflictEvent[] = [];
+
+    for (const line of tsv.split("\n")) {
+        const c = line.split("\t");
+        if (c.length < 61) continue;
+        if (c[G.quadClass] !== "4" || !["18", "19", "20"].includes(c[G.rootCode])) continue;
+        if (c[G.geoType] === "1") continue;             // country centroid only — not a real location
+        if (c[G.sqlDate] < minSqlDate) continue;
+        const lat = parseFloat(c[G.lat]);
+        const lon = parseFloat(c[G.lon]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+
+        // "Kyiv, Kyyiv, Misto, Ukraine" → country = last part, region = the part before it
+        const place = c[G.geoName].split(",").map((s) => s.trim());
+        events.push({
+            id: `gdelt-${c[G.id]}`,
+            type: cameoType(c[G.eventCode]),
+            actor1: c[G.actor1] ? titleCase(c[G.actor1]) : "Unknown",
+            actor2: c[G.actor2] ? titleCase(c[G.actor2]) : "",
+            country: place.at(-1) ?? "",
+            region: place.length > 1 ? place.at(-2)! : "",
+            location: c[G.geoName],
+            date: parseGdeltTimestamp(c[G.dateAdded]).toISOString(),
+            lat,
+            lon,
+            fatalities: 0,   // GDELT has no fatality counts
+            notes: c[G.url],
+            source: "gdelt",
+        });
+    }
+    return events;
+}
+
+async function fetchGdeltExport(timestamp: string): Promise<ConflictEvent[]> {
+    const res = await fetch(`${GDELT_BASE}${timestamp}.export.CSV.zip`, {signal: AbortSignal.timeout(15_000)});
+    if (!res.ok) throw new Error(`GDELT export ${timestamp}: ${res.status}`);
+    const zip = Buffer.from(await res.arrayBuffer());
+    return parseGdeltExport(extractFirstZipEntry(zip).toString("utf8"));
+}
+
+/** Conflict events from the last ~2 hours of GDELT exports, newest first. */
 async function fetchGDELT(): Promise<ConflictEvent[]> {
-    // GDELT Events 2.0 — query for CAMEO codes 18-20 (assault, killing, use of force)
-    // Returns a TSV we parse into structured events
-    const url = new URL("https://api.gdeltproject.org/api/v2/events/search");
-    url.searchParams.set("query", "conflict OR battle OR airstrike");
-    url.searchParams.set("mode", "pointdata");
-    url.searchParams.set("maxrecords", "250");
-    url.searchParams.set("timespan", "30d");
-    url.searchParams.set("format", "json");
+    const res = await fetch(`${GDELT_BASE}lastupdate.txt`, {signal: AbortSignal.timeout(10_000)});
+    if (!res.ok) throw new Error(`GDELT lastupdate ${res.status}`);
+    const latest = (await res.text()).match(/(\d{14})\.export\.CSV\.zip/)?.[1];
+    if (!latest) throw new Error("GDELT lastupdate.txt: no export file listed");
 
-    const res = await fetch(url.toString(), {signal: AbortSignal.timeout(12_000)});
-    if (!res.ok) throw new Error(`GDELT ${res.status}`);
+    const start = parseGdeltTimestamp(latest).getTime();
+    const stamps = Array.from({length: GDELT_FILES}, (_, i) => formatGdeltTimestamp(new Date(start - i * 15 * 60_000)));
+    const results = await Promise.allSettled(stamps.map(fetchGdeltExport));
 
-    const json = await res.json() as { features?: GDELTFeature[] };
-    const features = json.features ?? [];
-
-    return features
-        .filter((f) => f.geometry?.coordinates?.length === 2)
-        .map((f, i) => ({
-            id: `gdelt-${i}`,
-            type: "Conflict",
-            actor1: f.properties?.Actor1Name as string ?? "Unknown",
-            actor2: f.properties?.Actor2Name as string ?? "Unknown",
-            country: f.properties?.ActionGeo_CountryCode as string ?? "",
-            region: f.properties?.ActionGeo_ADM1Code as string ?? "",
-            location: f.properties?.ActionGeo_FullName as string ?? "",
-            date: f.properties?.DATEADDED
-                ? new Date(String(f.properties.DATEADDED)).toISOString()
-                : new Date().toISOString(),
-            lat: f.geometry.coordinates[1],
-            lon: f.geometry.coordinates[0],
-            fatalities: 0,   // GDELT doesn't include fatality counts
-            notes: f.properties?.SOURCEURL as string ?? "",
-            source: "gdelt" as const,
-        }));
+    const ok = results.filter((r): r is PromiseFulfilledResult<ConflictEvent[]> => r.status === "fulfilled");
+    if (ok.length === 0) throw (results[0] as PromiseRejectedResult).reason;
+    return ok.flatMap((r) => r.value).sort((a, b) => b.date.localeCompare(a.date));
 }
 
-/**
- * Represents a feature from GDELT API response.
- * @interface GDELTFeature
- * @property {Object} geometry - GeoJSON geometry object with coordinates
- * @property {[number, number]} geometry.coordinates - [longitude, latitude] tuple
- * @property {Record<string, string | number>} [properties] - Feature attributes (actor names, location, etc.)
- */
-interface GDELTFeature {
-    geometry: { coordinates: [number, number] };
-    properties?: Record<string, string | number>;
+// ─── Hotspot aggregation ──────────────────────────────────────────────────────
+
+interface AggregationOptions {
+    groupKey: (e: ConflictEvent) => string;
+    /** Value compared against the thresholds (fatalities for ACLED, event count for GDELT). */
+    score: (events: ConflictEvent[]) => number;
+    thresholds: { critical: number; high: number; medium: number };
+    minEvents: number;
 }
 
-// ─── Hotspot aggregator ───────────────────────────────────────────────────────
+const ACLED_AGGREGATION: AggregationOptions = {
+    groupKey: (e) => `${e.country}::${e.region}`,
+    score: (evs) => evs.reduce((s, e) => s + e.fatalities, 0),
+    thresholds: {critical: 500, high: 100, medium: 20},
+    minEvents: 3,
+};
 
-/**
- * Aggregates individual conflict events into pre-aggregated hotspots.
- *
- * Groups events by country/region, calculates severity based on fatality counts,
- * and creates summary hotspots with metadata including:
- * - Centroid coordinates (lat/lon average)
- * - Severity level (critical → high → medium → low)
- * - Involved actors (up to 4 primary actors)
- * - Trend (stable, escalating, deescalating)
- * - Recent event timestamp
- *
- * Only groups with 3+ events are returned to filter noise. Results are sorted
- * by fatality count (descending) and limited to top 20 hotspots.
- *
- * @param {ConflictEvent[]} events - Raw conflict events
- * @returns {ConflictHotspot[]} Aggregated hotspots, sorted by severity/fatalities
- *
- * @example
- * const events = await fetchACLED(key, email);
- * const hotspots = aggregateHotspots(events);
- * // Returns ~10-15 major conflict zones
- */
-function aggregateHotspots(events: ConflictEvent[]): ConflictHotspot[] {
-    // Group events within ~200km by country/region and build hotspot summary
-    const groups: Record<string, ConflictEvent[]> = {};
+const GDELT_AGGREGATION: AggregationOptions = {
+    groupKey: (e) => `${e.country}::`,
+    score: (evs) => evs.length,
+    thresholds: {critical: 40, high: 15, medium: 6},
+    minEvents: 3,
+};
+
+/** Groups events into hotspots, keeping the 20 highest-scoring groups. */
+export function aggregateHotspots(events: ConflictEvent[], opts: AggregationOptions): ConflictHotspot[] {
+    const groups = new Map<string, ConflictEvent[]>();
     for (const ev of events) {
-        const key = `${ev.country}::${ev.region}`;
-        if (!groups[key]) groups[key] = [];
-        groups[key].push(ev);
+        const key = opts.groupKey(ev);
+        const group = groups.get(key);
+        if (group) group.push(ev);
+        else groups.set(key, [ev]);
     }
 
-    return Object.entries(groups)
-        .filter(([, evs]) => evs.length >= 3)
+    const {thresholds: t} = opts;
+    return [...groups.entries()]
+        .filter(([, evs]) => evs.length >= opts.minEvents)
         .map(([key, evs]) => {
             const [country, region] = key.split("::");
-            const lats = evs.map((e) => e.lat);
-            const lons = evs.map((e) => e.lon);
-            const total = evs.reduce((s, e) => s + e.fatalities, 0);
-            const actors = [...new Set(evs.flatMap((e) => [e.actor1, e.actor2].filter(Boolean)))].slice(0, 4);
-            const severity = total > 500 ? "critical" : total > 100 ? "high" : total > 20 ? "medium" : "low";
+            const score = opts.score(evs);
+            const severity: ConflictHotspot["severity"] =
+                score >= t.critical ? "critical" : score >= t.high ? "high" : score >= t.medium ? "medium" : "low";
+            const sum = (f: (e: ConflictEvent) => number) => evs.reduce((s, e) => s + f(e), 0);
             return {
-                id: `${country}-${region}`.toLowerCase().replace(/\s+/g, "-"),
-                name: region || country,
-                country,
-                lat: lats.reduce((a, b) => a + b, 0) / lats.length,
-                lon: lons.reduce((a, b) => a + b, 0) / lons.length,
-                severity: severity as ConflictHotspot["severity"],
-                activeConflicts: evs.length,
-                fatalities30d: total,
-                trend: "stable" as const,
-                actors,
-                lastEvent: evs.sort((a, b) => b.date.localeCompare(a.date))[0].date,
+                hotspot: {
+                    id: `${evs[0].source}-${country}-${region}`.toLowerCase().replace(/\s+/g, "-"),
+                    name: region || country,
+                    country,
+                    lat: sum((e) => e.lat) / evs.length,
+                    lon: sum((e) => e.lon) / evs.length,
+                    severity,
+                    activeConflicts: evs.length,
+                    fatalities30d: sum((e) => e.fatalities),
+                    trend: "stable" as const,
+                    actors: [...new Set(evs.flatMap((e) => [e.actor1, e.actor2]).filter((a) => a && a !== "Unknown"))].slice(0, 4),
+                    lastEvent: evs.reduce((max, e) => (e.date > max ? e.date : max), evs[0].date),
+                    source: evs[0].source,
+                },
+                score,
             };
         })
-        .sort((a, b) => b.fatalities30d - a.fatalities30d)
-        .slice(0, 20);
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 20)
+        .map((x) => x.hotspot);
+}
+
+// ─── Source selection ─────────────────────────────────────────────────────────
+
+interface ConflictData {
+    source: ConflictSource;
+    events: ConflictEvent[];
+    hotspots: ConflictHotspot[];
+    loadedAt: string;
+}
+
+async function loadConflictData(acled: TokenProvider | null, log: FastifyBaseLogger): Promise<ConflictData> {
+    const loadedAt = new Date().toISOString();
+
+    if (acled) {
+        try {
+            const events = (await fetchACLED(acled)).sort((a, b) => b.date.localeCompare(a.date));
+            if (events.length > 0) {
+                return {source: "acled", events, hotspots: aggregateHotspots(events, ACLED_AGGREGATION), loadedAt};
+            }
+            log.warn("ACLED returned no events for the last 30 days (your access tier may not include recent data); falling back to GDELT");
+        } catch (err) {
+            log.warn({err}, "ACLED fetch failed; falling back to GDELT");
+        }
+    }
+
+    try {
+        const events = await fetchGDELT();
+        if (events.length > 0) {
+            return {source: "gdelt", events, hotspots: aggregateHotspots(events, GDELT_AGGREGATION), loadedAt};
+        }
+        log.warn("GDELT returned no conflict events; falling back to demo data");
+    } catch (err) {
+        log.warn({err}, "GDELT fetch failed; falling back to demo data");
+    }
+
+    return {source: "demo", events: buildDemoEvents(), hotspots: DEMO_HOTSPOTS, loadedAt};
 }
 
 // ─── Route registration ───────────────────────────────────────────────────────
 
-/**
- * Registers conflict data API routes with Fastify.
- *
- * Sets up three endpoints:
- * - `GET /api/conflict/events` - Raw conflict events (with intelligent source fallback)
- * - `GET /api/conflict/hotspots` - Pre-aggregated conflict zones
- * - `GET /api/conflict/meta` - Source information and availability status
- *
- * Source selection follows an automatic fallback chain:
- * 1. ACLED (if ACLED_API_KEY and ACLED_EMAIL configured) - Most detailed
- * 2. GDELT (free, no auth required) - Moderate detail
- * 3. Demo data (curated, always available) - UI testing / offline development
- *
- * @async
- * @param {FastifyInstance} app - Fastify application instance
- *
- * @example
- * await conflictRoutes(app);
- * // Now app has conflict/events, conflict/hotspots, conflict/meta routes
- */
 export async function conflictRoutes(app: FastifyInstance) {
-    const acledKey = process.env.ACLED_API_KEY;
-    const acledEmail = process.env.ACLED_EMAIL;
-    const hasACLED = Boolean(acledKey && acledEmail);
+    const email = process.env.ACLED_EMAIL;
+    const password = process.env.ACLED_PASSWORD;
+    const acled = email && password ? createACLEDAuth(email, password) : null;
+    if (!acled && process.env.ACLED_API_KEY) {
+        app.log.warn("ACLED_API_KEY is no longer supported by ACLED; set ACLED_EMAIL and ACLED_PASSWORD (OAuth) instead");
+    }
 
-    /** Recent conflict events */
-    app.get("/api/conflict/events", async (_req, reply) => {
-        try {
-            if (hasACLED) {
-                const events = await getOrFetch("conflict_events", TTL_CONFLICT,
-                    () => fetchACLED(acledKey!, acledEmail!)
-                );
-                return events;
-            }
-            // Fallback chain: GDELT → demo
-            try {
-                const events = await getOrFetch("conflict_events_gdelt", TTL_CONFLICT, fetchGDELT);
-                return events;
-            } catch {
-                return buildDemoEvents();
-            }
-        } catch (err) {
-            reply.status(503).send({error: String(err)});
-        }
-    });
+    let cached: { data: ConflictData; expiresAt: number } | null = null;
+    let pending: Promise<ConflictData> | null = null;
 
-    /** Pre-aggregated conflict hotspots (named zones) */
-    app.get("/api/conflict/hotspots", async () => {
-        if (hasACLED) {
-            return getOrFetch("conflict_hotspots", TTL_HOTSPOTS, async () => {
-                const events = await getOrFetch("conflict_events", TTL_CONFLICT,
-                    () => fetchACLED(acledKey!, acledEmail!)
-                );
-                return aggregateHotspots(events);
+    async function getData(): Promise<ConflictData> {
+        if (cached && Date.now() < cached.expiresAt) return cached.data;
+        pending ??= loadConflictData(acled, app.log)
+            .then((data) => {
+                const preferred: ConflictSource = acled ? "acled" : "gdelt";
+                cached = {data, expiresAt: Date.now() + (data.source === preferred ? TTL_PRIMARY : TTL_FALLBACK)};
+                return data;
+            })
+            .finally(() => {
+                pending = null;
             });
-        }
-        // Return curated demo hotspots — always high quality
-        return DEMO_HOTSPOTS;
-    });
+        return pending;
+    }
 
-    /** Source metadata */
-    app.get("/api/conflict/meta", async () => ({
-        source: hasACLED ? "acled" : "demo",
-        hasACLED,
-        hasGDELT: true,
-        lastUpdated: new Date().toISOString(),
-    }));
+    app.get("/api/conflict/events", async () => (await getData()).events.slice(0, MAX_EVENTS_RESPONSE));
+
+    app.get("/api/conflict/hotspots", async () => (await getData()).hotspots);
+
+    app.get("/api/conflict/meta", async (): Promise<ConflictMeta> => {
+        const data = await getData();
+        return {source: data.source, hasACLED: Boolean(acled), lastUpdated: data.loadedAt};
+    });
 }

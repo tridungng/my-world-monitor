@@ -30,13 +30,18 @@ const channels = new Map<string, Set<SseClient>>();
  *   // Connection will be kept open and receive events until client disconnects
  * });
  */
-export function subscribe(channel: string, reply: FastifyReply) {
+export function subscribe(channel: string, reply: FastifyReply, retryMs = 5_000) {
     if (!channels.has(channel)) channels.set(channel, new Set());
 
+    // Take over the raw response so Fastify doesn't try to send (or time out) a reply
+    reply.hijack();
     reply.raw.setHeader("Content-Type", "text/event-stream");
     reply.raw.setHeader("Cache-Control", "no-cache");
     reply.raw.setHeader("Connection", "keep-alive");
+    reply.raw.setHeader("X-Accel-Buffering", "no");
     reply.raw.flushHeaders();
+    // Tells EventSource how long to wait before its automatic reconnect
+    reply.raw.write(`retry: ${retryMs}\n\n`);
 
     const client: SseClient = {reply, lastPing: Date.now()};
     channels.get(channel)!.add(client);
@@ -88,8 +93,7 @@ export function subscribe(channel: string, reply: FastifyReply) {
 export function broadcast<T>(channel: string, event: string, data: T) {
     const clients = channels.get(channel);
     if (!clients?.size) return;
-
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const payload = formatEvent(event, data);
     for (const client of clients) {
         try {
             client.reply.raw.write(payload);
@@ -97,6 +101,15 @@ export function broadcast<T>(channel: string, event: string, data: T) {
             clients.delete(client);
         }
     }
+}
+
+/** Sends a typed event to a single client (e.g. the latest state right after it subscribes). */
+export function send<T>(reply: FastifyReply, event: string, data: T) {
+    reply.raw.write(formatEvent(event, data));
+}
+
+function formatEvent<T>(event: string, data: T): string {
+    return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 /**

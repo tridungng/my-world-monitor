@@ -168,8 +168,10 @@ export interface ConflictEvent {
     lon: number;
     fatalities: number;
     notes: string;
-    source: "acled" | "gdelt" | "demo";
+    source: ConflictSource;
 }
+
+export type ConflictSource = "acled" | "gdelt" | "demo";
 
 export interface ConflictHotspot {
     id: string;
@@ -183,7 +185,14 @@ export interface ConflictHotspot {
     trend: "escalating" | "stable" | "deescalating";
     actors: string[];
     lastEvent: string;
+    source?: ConflictSource;
     isDemo?: boolean;
+}
+
+export interface ConflictMeta {
+    source: ConflictSource;   // source actually serving events/hotspots right now
+    hasACLED: boolean;        // ACLED credentials configured
+    lastUpdated: string;      // ISO time the current data was loaded
 }
 
 // ─── API Response wrappers ────────────────────────────────────────────────────

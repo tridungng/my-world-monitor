@@ -1,5 +1,5 @@
 import {useQuery} from "@tanstack/react-query";
-import type {ConflictEvent, ConflictHotspot} from "@worldmonitor/types";
+import type {ConflictEvent, ConflictHotspot, ConflictMeta} from "@worldmonitor/types";
 
 const fetchJson = (url: string) => fetch(url).then((r) => r.json());
 
@@ -22,9 +22,10 @@ export function useConflictEvents() {
 }
 
 export function useConflictMeta() {
-    return useQuery<{ source: string; hasACLED: boolean; lastUpdated: string }>({
+    return useQuery<ConflictMeta>({
         queryKey: ["conflict_meta"],
         queryFn: () => fetchJson("/api/conflict/meta"),
-        staleTime: Infinity,
+        staleTime: 30 * 60_000,
+        refetchInterval: 30 * 60_000,
     });
 }

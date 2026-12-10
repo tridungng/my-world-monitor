@@ -1,10 +1,15 @@
 import {useConflictHotspots, useConflictMeta} from "../hooks/useConflictData";
 import {useMapStore} from "../store/useMapStore";
 import {SEVERITY_COLORS, TREND_ICONS, TREND_COLORS} from "../constants/layers";
-import type {ConflictHotspot} from "@worldmonitor/types";
+import type {ConflictHotspot, ConflictSource} from "@worldmonitor/types";
 
 const PANEL_W = 340;
 const SEVERITY_ORDER = ["critical", "high", "medium", "low"] as const;
+const SOURCE_CREDITS: Record<ConflictSource, string> = {
+    acled: "ACLED — Armed Conflict Location & Event Data Project",
+    gdelt: "GDELT Project — news-derived events, no fatality data",
+    demo: "Demo data — live conflict sources unavailable",
+};
 
 interface HotspotRowProps {
     hs: ConflictHotspot;
@@ -232,7 +237,7 @@ export function ConflictPanel() {
             conflicts: hs.activeConflicts,
             fatalities: hs.fatalities30d,
             actors: hs.actors.join(", "),
-            source: hs.isDemo ? "demo" : "acled",
+            source: hs.source ?? (hs.isDemo ? "demo" : "acled"),
             lat: hs.lat,
             lon: hs.lon,
         });
@@ -271,7 +276,7 @@ export function ConflictPanel() {
                     <HotspotList hotspots={filtered} status={status} onSelect={handleHotspotSelect}/>
 
                     <div style={{padding: "6px 14px", borderTop: "1px solid #1a0a0a", fontSize: 9, color: "#1a3a5c"}}>
-                        ACLED — Armed Conflict Location & Event Data Project
+                        {SOURCE_CREDITS[meta?.source ?? "acled"]}
                     </div>
                 </>
             )}
