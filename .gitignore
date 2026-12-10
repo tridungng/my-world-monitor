@@ -12,3 +12,6 @@ dist/
 /.idea/.gitignore
 /.idea/.name
 /.idea/prettier.xml
+
+# TypeScript incremental build info
+*.tsbuildinfo

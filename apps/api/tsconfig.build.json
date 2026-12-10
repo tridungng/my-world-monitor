@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    // Resolve @worldmonitor/types via its built declarations instead of its source,
+    // so only this app's files are emitted (dist/index.js, not dist/apps/api/src/...).
+    "paths": {}
+  },
+  "include": [
+    "src"
+  ]
+}

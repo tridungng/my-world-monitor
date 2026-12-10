@@ -10,7 +10,7 @@ import {ENONETLayer} from "../layers/ENONETLayer";
 import {FlightsLayer} from "../layers/FlightsLayer";
 import {ConflictLayer} from "../layers/ConflictLayer";
 import {MapTooltip} from "./MapTooltip";
-import {Earthquake, EONETEvent} from "@worldmonitor/types";
+import type {Earthquake, EONETEvent} from "@worldmonitor/types";
 
 interface MapLayersProps {
     pathGen: (geo: unknown) => string | null;
