@@ -1,14 +1,14 @@
 import {useEffect, useRef, useCallback, useState} from "react";
 import * as d3 from "d3";
 
-export function useZoom(svgEl: SVGSVGElement | null) {
-    const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+export function useZoom<T extends Element>(svgEl: T | null) {
+    const zoomRef = useRef<d3.ZoomBehavior<T, unknown> | null>(null);
     const [transform, setTransform] = useState(d3.zoomIdentity);
 
     useEffect(() => {
         if (!svgEl) return;
         const zoom = d3
-            .zoom<SVGSVGElement, unknown>()
+            .zoom<T, unknown>()
             .scaleExtent([0.5, 12])
             .on("zoom", (e) => setTransform(e.transform));
         d3.select(svgEl).call(zoom);

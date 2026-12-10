@@ -1,5 +1,6 @@
 import {useConflictHotspots, useConflictMeta} from "../hooks/useConflictData";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 import {SEVERITY_COLORS, TREND_ICONS, TREND_COLORS} from "../constants/layers";
 import type {ConflictHotspot, ConflictSource} from "@worldmonitor/types";
 
@@ -217,8 +218,14 @@ export function ConflictPanel() {
         setConflictPanelOpen,
         setSelected,
         minConflictSeverity,
-        setMinConflictSeverity
-    } = useMapStore();
+        setMinConflictSeverity,
+    } = useMapStore(useShallow((s) => ({
+            conflictPanelOpen: s.conflictPanelOpen,
+            setConflictPanelOpen: s.setConflictPanelOpen,
+            setSelected: s.setSelected,
+            minConflictSeverity: s.minConflictSeverity,
+            setMinConflictSeverity: s.setMinConflictSeverity,
+    })));
     const {data: hotspots, status} = useConflictHotspots();
     const {data: meta} = useConflictMeta();
 

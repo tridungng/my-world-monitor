@@ -1,6 +1,7 @@
 import type {Earthquake, EONETEvent} from "@worldmonitor/types";
 import {depthColor, eonetStyle} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 type FeedEvent =
     | { kind: "quake"; data: Earthquake }
@@ -21,7 +22,7 @@ function timeAgo(ms: number) {
 }
 
 export function DisasterFeed({earthquakes, eonet}: Props) {
-    const {setSelected} = useMapStore();
+    const {setSelected} = useMapStore(useShallow((s) => ({setSelected: s.setSelected})));
 
     // Merge + sort by time desc, take top 12
     const quakeEvents: FeedEvent[] = earthquakes

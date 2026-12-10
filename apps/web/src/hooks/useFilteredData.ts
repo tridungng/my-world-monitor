@@ -1,13 +1,22 @@
 import {useMemo} from "react";
 import type {MilitaryBase, Earthquake, EONETEvent} from "@worldmonitor/types";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 export function useFilteredData(
     basesData: { features: MilitaryBase[] } | undefined,
     quakes: Earthquake[] | undefined,
     eonetData: EONETEvent[] | undefined
 ) {
-    const {filterBranch, minMagnitude, eonetCategories} = useMapStore();
+    const {
+        filterBranch,
+        minMagnitude,
+        eonetCategories,
+    } = useMapStore(useShallow((s) => ({
+            filterBranch: s.filterBranch,
+            minMagnitude: s.minMagnitude,
+            eonetCategories: s.eonetCategories,
+    })));
     const allBases = basesData?.features ?? [];
 
     const filteredBases = useMemo(

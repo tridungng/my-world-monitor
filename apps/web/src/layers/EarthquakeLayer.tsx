@@ -2,6 +2,7 @@ import type {GeoProjection} from "d3";
 import type {Earthquake} from "@worldmonitor/types";
 import {depthColor, magRadius} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface Props {
     quakes: Earthquake[];
@@ -11,7 +12,15 @@ interface Props {
 }
 
 export function EarthquakeLayer({quakes, projection, svgRef, scale}: Props) {
-    const {selected, setSelected, setTooltip} = useMapStore();
+    const {
+        selected,
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            selected: s.selected,
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
 
     return (
         <>

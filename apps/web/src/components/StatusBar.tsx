@@ -1,4 +1,5 @@
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface Props {
     scale: number;
@@ -7,7 +8,7 @@ interface Props {
 }
 
 export function StatusBar({scale, cableCount, nationCount}: Props) {
-    const {cursorPos} = useMapStore();
+    const {cursorPos} = useMapStore(useShallow((s) => ({cursorPos: s.cursorPos})));
     return (
         <div style={{
             position: "absolute",

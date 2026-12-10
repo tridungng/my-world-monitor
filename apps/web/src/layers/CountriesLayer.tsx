@@ -1,5 +1,6 @@
 import type {GeoGeometryObjects} from "d3";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface Props {
     data: GeoJSON.FeatureCollection;
@@ -8,7 +9,15 @@ interface Props {
 }
 
 export function CountriesLayer({data, pathGen, svgRef}: Props) {
-    const {selected, setSelected, setTooltip} = useMapStore();
+    const {
+        selected,
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            selected: s.selected,
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
 
     return (
         <>

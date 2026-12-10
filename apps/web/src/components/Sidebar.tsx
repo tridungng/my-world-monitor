@@ -1,5 +1,6 @@
 import {LAYER_DEFS, BRANCH_COLORS, EONET_STYLES} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 import type {Earthquake, EONETEvent} from "@worldmonitor/types";
 import {DisasterFeed} from "./DisasterFeed";
 
@@ -15,14 +16,36 @@ const LIVE_LAYERS = LAYER_DEFS.filter((l) => l.category === "live");
 
 export function Sidebar({uniqueBranches, baseCount, earthquakes, eonet}: Props) {
     const {
-        layers, toggleLayer,
-        selected, setSelected,
-        filterBranch, setFilterBranch,
-        minMagnitude, setMinMagnitude,
-        eonetCategories, toggleEonetCategory,
-        showMilitaryFlightsOnly, setShowMilitaryFlightsOnly,
-        flightStreamStatus, flightCount,
-    } = useMapStore();
+        layers,
+        toggleLayer,
+        selected,
+        setSelected,
+        filterBranch,
+        setFilterBranch,
+        minMagnitude,
+        setMinMagnitude,
+        eonetCategories,
+        toggleEonetCategory,
+        showMilitaryFlightsOnly,
+        setShowMilitaryFlightsOnly,
+        flightStreamStatus,
+        flightCount,
+    } = useMapStore(useShallow((s) => ({
+            layers: s.layers,
+            toggleLayer: s.toggleLayer,
+            selected: s.selected,
+            setSelected: s.setSelected,
+            filterBranch: s.filterBranch,
+            setFilterBranch: s.setFilterBranch,
+            minMagnitude: s.minMagnitude,
+            setMinMagnitude: s.setMinMagnitude,
+            eonetCategories: s.eonetCategories,
+            toggleEonetCategory: s.toggleEonetCategory,
+            showMilitaryFlightsOnly: s.showMilitaryFlightsOnly,
+            setShowMilitaryFlightsOnly: s.setShowMilitaryFlightsOnly,
+            flightStreamStatus: s.flightStreamStatus,
+            flightCount: s.flightCount,
+    })));
 
     return (
         <div style={{

@@ -1,15 +1,16 @@
-import {useCallback} from "react";
+import React, {useCallback} from "react";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 export function useMapCursorTracking(
-    svgRef: React.RefObject<SVGSVGElement>,
+    svgRef: React.RefObject<Element>,
     projection: any,
     transform: any
 ) {
-    const {setCursorPos} = useMapStore();
+    const {setCursorPos} = useMapStore(useShallow((s) => ({setCursorPos: s.setCursorPos})));
 
     const handleMouseMove = useCallback(
-        (e: React.MouseEvent<SVGSVGElement>) => {
+        (e: React.MouseEvent<Element>) => {
             const rect = svgRef.current?.getBoundingClientRect();
             if (!rect) return;
             const ix = transform.invertX(e.clientX - rect.left);

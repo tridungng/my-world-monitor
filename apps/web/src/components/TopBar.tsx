@@ -1,4 +1,5 @@
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface DataStatus {
     countries: string;
@@ -149,11 +150,24 @@ function PanelToggleButton({label, isOpen, onToggle, accentColor}: PanelToggleBu
 
 export function TopBar({status, baseCount, cableCount, nationCount, quakeCount}: Props) {
     const {
-        sidebarOpen, setSidebarOpen,
-        economicPanelOpen, setEconomicPanelOpen,
-        conflictPanelOpen, setConflictPanelOpen,
-        flightStreamStatus, flightCount,
-    } = useMapStore();
+        sidebarOpen,
+        setSidebarOpen,
+        economicPanelOpen,
+        setEconomicPanelOpen,
+        conflictPanelOpen,
+        setConflictPanelOpen,
+        flightStreamStatus,
+        flightCount,
+    } = useMapStore(useShallow((s) => ({
+            sidebarOpen: s.sidebarOpen,
+            setSidebarOpen: s.setSidebarOpen,
+            economicPanelOpen: s.economicPanelOpen,
+            setEconomicPanelOpen: s.setEconomicPanelOpen,
+            conflictPanelOpen: s.conflictPanelOpen,
+            setConflictPanelOpen: s.setConflictPanelOpen,
+            flightStreamStatus: s.flightStreamStatus,
+            flightCount: s.flightCount,
+    })));
 
     const handleConflictToggle = () => {
         setConflictPanelOpen(!conflictPanelOpen);

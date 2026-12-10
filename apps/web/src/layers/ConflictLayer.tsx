@@ -2,6 +2,7 @@ import type {GeoProjection} from "d3";
 import type {ConflictHotspot, ConflictEvent} from "@worldmonitor/types";
 import {SEVERITY_COLORS, TREND_ICONS, TREND_COLORS, conflictColor} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 import {RefObject, MouseEvent} from "react";
 
 interface Props {
@@ -10,7 +11,6 @@ interface Props {
     projection: GeoProjection;
     svgRef: RefObject<SVGSVGElement>;
     scale: number;
-    tick: number;
 }
 
 const SEVERITY_RANK = {critical: 4, high: 3, medium: 2, low: 1};
@@ -27,13 +27,18 @@ interface HotspotMarkerProps {
     hotspot: ConflictHotspot;
     projection: GeoProjection;
     scale: number;
-    tick: number;
     isSelected: boolean;
     svgRef: RefObject<SVGSVGElement>;
 }
 
 function EventDot({event, projection, scale, svgRef}: EventDotProps) {
-    const {setSelected, setTooltip} = useMapStore();
+    const {
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
     const pt = projection([event.lon, event.lat]);
     if (!pt) return null;
 
@@ -86,15 +91,20 @@ function EventDot({event, projection, scale, svgRef}: EventDotProps) {
     );
 }
 
-function HotspotMarker({hotspot, projection, scale, tick, isSelected, svgRef}: HotspotMarkerProps) {
-    const {setSelected, setTooltip} = useMapStore();
+function HotspotMarker({hotspot, projection, scale, isSelected, svgRef}: HotspotMarkerProps) {
+    const {
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
     const pt = projection([hotspot.lon, hotspot.lat]);
     if (!pt) return null;
 
     const color = SEVERITY_COLORS[hotspot.severity];
     const isCritical = hotspot.severity === "critical";
     const baseRadius = Math.log(hotspot.activeConflicts + 1) * 6;
-    const pulseRadius = baseRadius * (1 + (tick % 2) * (isCritical ? 0.35 : 0.15));
     const trendIcon = TREND_ICONS[hotspot.trend] ?? "→";
     const trendColor = TREND_COLORS[hotspot.trend] ?? "#94a3b8";
 
@@ -137,9 +147,10 @@ function HotspotMarker({hotspot, projection, scale, tick, isSelected, svgRef}: H
             onClick={handleClick}
         >
             <circle
+                className={isCritical ? "wm-pulse-strong" : "wm-pulse-soft"}
                 cx={pt[0]}
                 cy={pt[1]}
-                r={pulseRadius / scale}
+                r={baseRadius / scale}
                 fill={color}
                 fillOpacity={isCritical ? 0.06 : 0.04}
                 stroke={color}
@@ -185,8 +196,14 @@ function HotspotMarker({hotspot, projection, scale, tick, isSelected, svgRef}: H
     );
 }
 
-export function ConflictLayer({hotspots, events, projection, svgRef, scale, tick}: Props) {
-    const {selected, minConflictSeverity} = useMapStore();
+export function ConflictLayer({hotspots, events, projection, svgRef, scale}: Props) {
+    const {
+        selected,
+        minConflictSeverity,
+    } = useMapStore(useShallow((s) => ({
+            selected: s.selected,
+            minConflictSeverity: s.minConflictSeverity,
+    })));
     const minRank = MIN_SEVERITY_RANK[minConflictSeverity] ?? 1;
 
     const filteredHotspots = hotspots.filter((h) => SEVERITY_RANK[h.severity] >= minRank);
@@ -202,7 +219,6 @@ export function ConflictLayer({hotspots, events, projection, svgRef, scale, tick
                     hotspot={hotspot}
                     projection={projection}
                     scale={scale}
-                    tick={tick}
                     isSelected={selected?.name === hotspot.name}
                     svgRef={svgRef}
                 />

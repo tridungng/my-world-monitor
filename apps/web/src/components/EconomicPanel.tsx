@@ -5,6 +5,7 @@ import {
 import type {FREDSeries} from "@worldmonitor/types";
 import {useEconomicIndicators} from "../hooks/useEconomicData";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 const PANEL_W = 340;
 
@@ -97,7 +98,13 @@ function MiniChart({series}: MiniChartProps) {
 }
 
 export function EconomicPanel() {
-    const {economicPanelOpen, setEconomicPanelOpen} = useMapStore();
+    const {
+        economicPanelOpen,
+        setEconomicPanelOpen,
+    } = useMapStore(useShallow((s) => ({
+            economicPanelOpen: s.economicPanelOpen,
+            setEconomicPanelOpen: s.setEconomicPanelOpen,
+    })));
     const {data, status} = useEconomicIndicators();
 
     return (

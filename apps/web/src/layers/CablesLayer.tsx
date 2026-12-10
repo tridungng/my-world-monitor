@@ -1,6 +1,7 @@
 import type {GeoGeometryObjects} from "d3";
 import {CABLE_COLORS} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface Props {
     data: GeoJSON.FeatureCollection;
@@ -10,7 +11,13 @@ interface Props {
 }
 
 export function CablesLayer({data, pathGen, svgRef, scale}: Props) {
-    const {setSelected, setTooltip} = useMapStore();
+    const {
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
 
     return (
         <>

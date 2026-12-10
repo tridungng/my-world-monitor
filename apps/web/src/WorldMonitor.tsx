@@ -1,4 +1,4 @@
-import {useRef, useEffect, useState, useMemo} from "react";
+import {useRef, useState, useMemo, useCallback, type MouseEvent} from "react";
 
 import {useWindowSize} from "./hooks/useWindowSize";
 import {useProjection} from "./hooks/useProjection";
@@ -11,17 +11,27 @@ import {useDataStatusMapping} from "./hooks/useDataStatusMapping";
 import {useFlightStream} from "./hooks/useFlightData";
 import {useConflictHotspots, useConflictEvents} from "./hooks/useConflictData";
 import {useMapStore} from "./store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 import {TopBar} from "./components/TopBar";
 import {Sidebar} from "./components/Sidebar";
 import {ZoomControls} from "./components/ZoomControls";
 import {StatusBar} from "./components/StatusBar";
 import {LoadingOverlay} from "./components/LoadingOverlay";
-import {MapTooltip} from "./components/MapTooltip";
 import {EconomicPanel} from "./components/EconomicPanel";
 import {ConflictPanel} from "./components/ConflictPanel";
 
 import {MapLayers} from "./components/MapLayers";
+import {MapTooltip} from "./components/MapTooltip";
+import {BasesLayer} from "./layers/BasesLayer";
+import {
+    FlightsCanvas,
+    useAircraftIndex,
+    pickAircraft,
+    flightTooltip,
+    flightSelection,
+} from "./layers/FlightsCanvas";
+import type {Aircraft, ConflictEvent, ConflictHotspot} from "@worldmonitor/types";
 
 const GLOBAL_STYLES = `
   @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;700&display=swap');
@@ -34,24 +44,52 @@ const GLOBAL_STYLES = `
   @keyframes scan  { 0%{transform:translateY(-100%)} 100%{transform:translateY(100vh)} }
   @keyframes blink { 0%,49%{opacity:1} 50%,100%{opacity:0} }
   .scan-line { animation: scan 8s linear infinite; pointer-events: none; }
+  @keyframes wm-pulse-strong { from{transform:scale(1)} to{transform:scale(1.35)} }
+  @keyframes wm-pulse-soft   { from{transform:scale(1)} to{transform:scale(1.15)} }
+  @keyframes wm-blink        { from{stroke-opacity:.9} to{stroke-opacity:.3} }
+  .wm-pulse-strong, .wm-pulse-soft { transform-box: fill-box; transform-origin: center; }
+  .wm-pulse-strong { animation: wm-pulse-strong 1s ease-in-out infinite alternate; }
+  .wm-pulse-soft   { animation: wm-pulse-soft 1s ease-in-out infinite alternate; }
+  .wm-blink        { animation: wm-blink 1s ease-in-out infinite alternate; }
+  @media (prefers-reduced-motion: reduce) {
+    .scan-line, .wm-pulse-strong, .wm-pulse-soft, .wm-blink { animation: none; }
+  }
   input[type=range] { height: 3px; cursor: pointer; }
 `;
 
 const SIDEBAR_W = 280;
 const TOPBAR_H = 48;
+const NO_HOTSPOTS: ConflictHotspot[] = [];
+const NO_EVENTS: ConflictEvent[] = [];
+const NO_AIRCRAFT: Aircraft[] = [];
+const LAYER_STYLE = {position: "absolute", inset: 0, display: "block"} as const;
 
 export default function WorldMonitor() {
     const svgRef = useRef<SVGSVGElement>(null);
+    const stageRef = useRef<HTMLDivElement | null>(null);
+    const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
     const [winW, winH] = useWindowSize();
-    const [tick, setTick] = useState(0);
+    const [hoveredFlight, setHoveredFlight] = useState<string | null>(null);
 
-    const {sidebarOpen, layers, tooltip, showMilitaryFlightsOnly} = useMapStore();
+    const {
+        sidebarOpen,
+        layers,
+        tooltip,
+        selected,
+        showMilitaryFlightsOnly,
+    } = useMapStore(useShallow((s) => ({
+            sidebarOpen: s.sidebarOpen,
+            layers: s.layers,
+            tooltip: s.tooltip,
+        selected: s.selected,
+            showMilitaryFlightsOnly: s.showMilitaryFlightsOnly,
+    })));
 
     const mapW = winW - (sidebarOpen ? SIDEBAR_W : 0);
     const mapH = winH - TOPBAR_H;
 
     const {projection, pathGen, graticule, sphere} = useProjection(mapW, mapH);
-    const {transform, zoomIn, zoomOut, zoomReset} = useZoom(svgRef.current);
+    const {transform, zoomIn, zoomOut, zoomReset} = useZoom(stageEl);
 
     // ── Week 1 + 2 data ─────────────────────────────────────────────────────────
     const {countries, cables, basesData, quakes, eonetData, statuses} = useMapDataQueries();
@@ -61,7 +99,7 @@ export default function WorldMonitor() {
         filteredEONET,
         uniqueBranches
     } = useFilteredData(basesData, quakes, eonetData);
-    const {handleMouseMove} = useMapCursorTracking(svgRef, projection, transform);
+    const {handleMouseMove} = useMapCursorTracking(stageRef, projection, transform);
     const dataStatus = useDataStatusMapping(statuses);
 
     // ── Week 3: flights (SSE) + conflict ────────────────────────────────────────
@@ -76,17 +114,50 @@ export default function WorldMonitor() {
         [aircraft, showMilitaryFlightsOnly]
     );
 
+    const aircraftIndex = useAircraftIndex(layers.flights ? filteredAircraft : NO_AIRCRAFT, projection);
+
+    const setStage = useCallback((el: HTMLDivElement | null) => {
+        stageRef.current = el;
+        setStageEl(el);
+    }, []);
+
+    const flightAt = (e: MouseEvent) => {
+        // Bases are drawn above the flights and take precedence
+        if ((e.target as Element).closest("[data-overlay]")) return null;
+        const rect = stageRef.current?.getBoundingClientRect();
+        if (!rect) return null;
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const hit = pickAircraft(aircraftIndex, transform, x, y);
+        return hit && {hit, x, y};
+    };
+
+    // Flights live on a canvas, so hover/click are hit-tested here instead of per element
+    const handleStageMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+        handleMouseMove(e);
+        const found = flightAt(e);
+        const {setTooltip} = useMapStore.getState();
+        if (found) {
+            setTooltip(flightTooltip(found.hit, found.x, found.y));
+            setHoveredFlight(found.hit.ac.icao24);
+        } else if (hoveredFlight) {
+            setTooltip(null);
+            setHoveredFlight(null);
+        }
+    };
+
+    const handleStageClickCapture = (e: MouseEvent<HTMLDivElement>) => {
+        const found = flightAt(e);
+        if (!found) return;
+        e.stopPropagation();
+        useMapStore.getState().setSelected(flightSelection(found.hit.ac));
+    };
+
     // Merge week 3 conflict status into the existing dataStatus object
     const fullStatus = {
         ...dataStatus,
         conflict: hStatus === "success" ? "ok" : hStatus === "error" ? "error" : "loading",
     };
-
-    // ── Tick for pulsing ────────────────────────────────────────────────────────
-    useEffect(() => {
-        const id = setInterval(() => setTick((t) => t + 1), 1000);
-        return () => clearInterval(id);
-    }, []);
 
 
     // ── Render ───────────────────────────────────────────────────────────────────
@@ -132,37 +203,66 @@ export default function WorldMonitor() {
                         zIndex: 10
                     }}/>
 
-                    <svg
-                        ref={svgRef}
-                        width={mapW}
-                        height={mapH}
-                        style={{display: "block", cursor: "grab"}}
-                        onMouseMove={handleMouseMove}
-                        onMouseLeave={() => useMapStore.getState().setTooltip(null)}
+                    <div
+                        ref={setStage}
+                        style={{position: "relative", width: mapW, height: mapH, cursor: hoveredFlight ? "pointer" : "grab"}}
+                        onMouseMove={handleStageMouseMove}
+                        onMouseLeave={() => {
+                            useMapStore.getState().setTooltip(null);
+                            setHoveredFlight(null);
+                        }}
+                        onClickCapture={handleStageClickCapture}
                     >
-                        <g transform={`translate(${transform.x},${transform.y}) scale(${transform.k})`}>
-                            <MapLayers
-                                pathGen={pathGen as (geo: unknown) => string | null}
-                                graticule={graticule}
-                                sphere={sphere as GeoJSON.Geometry}
-                                countries={countries}
-                                cables={cables}
-                                basesData={basesData}
-                                quakes={quakes ?? []}
-                                eonetData={eonetData ?? []}
-                                filteredBases={filteredBases}
-                                filteredQuakes={filteredQuakes}
-                                filteredEONET={filteredEONET}
-                                hotspots={hotspots ?? []}
-                                conflictEvents={conflictEvents ?? []}
-                                filteredAircraft={filteredAircraft}
-                                projection={projection}
-                                svgRef={svgRef}
-                                scale={transform.k}
-                                tick={tick}
+                        <svg ref={svgRef} width={mapW} height={mapH} style={LAYER_STYLE}>
+                            <g transform={`translate(${transform.x},${transform.y}) scale(${transform.k})`}>
+                                <MapLayers
+                                    pathGen={pathGen as (geo: unknown) => string | null}
+                                    graticule={graticule}
+                                    sphere={sphere as GeoJSON.Geometry}
+                                    countries={countries}
+                                    cables={cables}
+                                    quakes={quakes ?? NO_EVENTS}
+                                    eonetData={eonetData ?? NO_EVENTS}
+                                    filteredQuakes={filteredQuakes}
+                                    filteredEONET={filteredEONET}
+                                    hotspots={hotspots ?? NO_HOTSPOTS}
+                                    conflictEvents={conflictEvents ?? NO_EVENTS}
+                                    projection={projection}
+                                    svgRef={svgRef}
+                                    scale={transform.k}
+                                />
+                            </g>
+                        </svg>
+
+                        {layers.flights && (
+                            <FlightsCanvas
+                                index={aircraftIndex}
+                                transform={transform}
+                                width={mapW}
+                                height={mapH}
+                                selectedIcao24={selected?.icao24 as string | undefined}
                             />
-                        </g>
-                    </svg>
+                        )}
+
+                        {/* Above the canvas; only painted shapes receive pointer events */}
+                        <svg width={mapW} height={mapH} style={{...LAYER_STYLE, pointerEvents: "none"}}>
+                            {layers.bases && (
+                                <g
+                                    transform={`translate(${transform.x},${transform.y}) scale(${transform.k})`}
+                                    style={{pointerEvents: "visiblePainted"}}
+                                    data-overlay
+                                >
+                                    <BasesLayer
+                                        bases={filteredBases}
+                                        projection={projection}
+                                        svgRef={svgRef}
+                                        scale={transform.k}
+                                    />
+                                </g>
+                            )}
+                            {tooltip && <MapTooltip tooltip={tooltip} transform={{x: 0, y: 0, k: 1}}/>}
+                        </svg>
+                    </div>
 
                     <ZoomControls onZoomIn={zoomIn} onZoomOut={zoomOut} onReset={zoomReset}/>
 

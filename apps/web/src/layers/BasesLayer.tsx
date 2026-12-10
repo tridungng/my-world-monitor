@@ -2,13 +2,13 @@ import type {GeoProjection} from "d3";
 import type {MilitaryBase} from "@worldmonitor/types";
 import {BRANCH_COLORS} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface Props {
     bases: MilitaryBase[];
     projection: GeoProjection;
     svgRef: React.RefObject<SVGSVGElement>;
     scale: number;
-    tick: number;
 }
 
 function fmt(n: number) {
@@ -16,8 +16,16 @@ function fmt(n: number) {
     return n >= 1000 ? `${(n / 1000).toFixed(0)}k` : String(n);
 }
 
-export function BasesLayer({bases, projection, svgRef, scale, tick}: Props) {
-    const {selected, setSelected, setTooltip} = useMapStore();
+export function BasesLayer({bases, projection, svgRef, scale}: Props) {
+    const {
+        selected,
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            selected: s.selected,
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
 
     return (
         <>
@@ -29,7 +37,6 @@ export function BasesLayer({bases, projection, svgRef, scale, tick}: Props) {
                 const isSelected = selected?.name === base.name;
                 const r = (isSelected || base.type === "Nuclear") ? 5 : 3.5;
                 const isPulsing = base.type === "Nuclear" || base.type === "Naval" || isSelected;
-                const pulse = tick % 2 === 0 ? 0.9 : 0.3;
 
                 return (
                     <g
@@ -62,12 +69,12 @@ export function BasesLayer({bases, projection, svgRef, scale, tick}: Props) {
                     >
                         {isPulsing && (
                             <circle
+                                className="wm-blink"
                                 cx={pt[0]} cy={pt[1]}
                                 r={r + 4}
                                 fill="none"
                                 stroke={color}
                                 strokeWidth={0.5}
-                                strokeOpacity={pulse}
                             />
                         )}
                         <circle

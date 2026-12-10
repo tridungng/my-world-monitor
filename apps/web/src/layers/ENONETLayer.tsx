@@ -2,6 +2,7 @@ import type {GeoProjection} from "d3";
 import type {EONETEvent} from "@worldmonitor/types";
 import {eonetStyle} from "../constants/layers";
 import {useMapStore} from "../store/useMapStore";
+import {useShallow} from "zustand/react/shallow";
 
 interface Props {
     events: EONETEvent[];
@@ -14,7 +15,15 @@ const BASE_FONT = 12;
 const BASE_R = 7;
 
 export function ENONETLayer({events, projection, svgRef, scale}: Props) {
-    const {selected, setSelected, setTooltip} = useMapStore();
+    const {
+        selected,
+        setSelected,
+        setTooltip,
+    } = useMapStore(useShallow((s) => ({
+            selected: s.selected,
+            setSelected: s.setSelected,
+            setTooltip: s.setTooltip,
+    })));
 
     return (
         <>
